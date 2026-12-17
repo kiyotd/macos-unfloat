@@ -5,9 +5,10 @@ final class StuckOwnersTests: XCTestCase {
     private let here = CGRect(x: 0, y: 0, width: 800, height: 600)
     private let elsewhere = CGRect(x: 2000, y: 0, width: 800, height: 600)
 
-    /// Windows 1 and 2 are on all desktops.
+    /// Windows 1 and 2 are on all desktops, and window 6 is a sheet.
     private func owners(_ windows: [(id: CGWindowID, pid: pid_t, frame: CGRect)], target: CGWindowID) -> [pid_t] {
-        Fixer.stuckOwners(in: windows.map { Fixer.Window(id: $0.id, pid: $0.pid, frame: $0.frame) }, target: target) { [1, 2].contains($0) }
+        Fixer.stuckOwners(in: windows.map { Fixer.Window(id: $0.id, pid: $0.pid, frame: $0.frame) }, target: target,
+                          isSheet: { $0.id == 6 }, isOnAllDesktops: { [1, 2].contains($0) })
     }
 
     func testAllDesktopsWindowsCoveringTheTargetAreStuck() {
@@ -31,6 +32,9 @@ final class StuckOwnersTests: XCTestCase {
     func testSheetBehindTheStuckWindowIsSkipped() {
         XCTAssertEqual(owners([(1, 10, here), (6, 20, here), (3, 20, here)], target: 3), [10])
     }
+    func testRegularWindowOfTheSameAppInBetweenMeansTheTargetWasNotRaised() {
+        XCTAssertEqual(owners([(1, 10, here), (7, 20, here), (3, 20, here)], target: 3), [])
+    }
     func testAnotherWindowOfTheAppInFrontMeansTheTargetWasNotRaised() {
         XCTAssertEqual(owners([(6, 20, here), (1, 10, here), (3, 20, here)], target: 3), [])
     }
@@ -42,5 +46,9 @@ final class StuckOwnersTests: XCTestCase {
     func testMissingWindowMeansTheSpaceWasNotTested() {
         XCTAssertNil(Fixer.isBad(probe: 7, base: 8, in: [8]))
         XCTAssertNil(Fixer.isBad(probe: 7, base: 8, in: [7]))
+    }
+    func testOnlyAHealthyResultClearsABadSpace() {
+        // 1 is healthy now, 2 was not tested, 3 is newly bad, and 4 no longer exists.
+        XCTAssertEqual(Fixer.updated([1, 2, 4], with: [1: false, 3: true, 5: false], existing: [1, 2, 3, 5, 6]), [2, 3])
     }
 }

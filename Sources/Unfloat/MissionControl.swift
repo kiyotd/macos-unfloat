@@ -12,19 +12,10 @@ func axFrame(_ el: AXUIElement) -> CGRect? {
     guard AXValueGetValue(p as! AXValue, .cgPoint, &origin), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
     return CGRect(origin: origin, size: size)
 }
-/// The app that owns the element at a point (top-left origin). Nil without the Accessibility permission.
-func axApp(at point: CGPoint) -> NSRunningApplication? {
-    let system = AXUIElementCreateSystemWide()
-    AXUIElementSetMessagingTimeout(system, 0.3)
-    var el: AXUIElement?, pid: pid_t = 0
-    guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &el) == .success, let el,
-          AXUIElementGetPid(el, &pid) == .success else { return nil }
-    return NSRunningApplication(processIdentifier: pid)
-}
 func openAccessibilitySettings() {
     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
 }
-private func children(_ el: AXUIElement) -> [AXUIElement] { axAttr(el, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+func children(_ el: AXUIElement) -> [AXUIElement] { axAttr(el, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
 private func identifier(_ el: AXUIElement) -> String { axAttr(el, kAXIdentifierAttribute) as? String ?? "" }
 
 /// Reads Mission Control's accessibility tree and switches Spaces by pressing its thumbnails.
