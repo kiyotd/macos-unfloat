@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Cocoa
 import CGSPrivate
 import os
@@ -45,9 +46,9 @@ enum Fixer {
         }
     }
 
-    private static func owner(of window: CGWindowID) -> NSRunningApplication? {
+    private static func owner(of window: CGWindowID) -> pid_t? {
         let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[String: Any]])?.first
-        return (info?[kCGWindowOwnerPID as String] as? NSNumber).flatMap { NSRunningApplication(processIdentifier: $0.int32Value) }
+        return (info?[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
     }
 
     /// Owners of the All Desktops windows that cover `target`, the window the user picked.
@@ -70,19 +71,25 @@ enum Fixer {
         let ax = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(ax, 0.3)     // Don't hang on an unresponsive app.
         guard let v = axAttr(ax, kAXMainWindowAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-        return (v as! AXUIElement)
+        let window = v as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.3)     // The timeout of the app element doesn't apply to its windows.
+        return window
     }
 
     /// Apps stuck in front of the clicked window, or of the main window if nothing was clicked.
     /// The app's frontmost window is not good enough: it may be on another display.
-    private static func stuckApps(over front: NSRunningApplication, clicked: CGWindowID?) -> [NSRunningApplication] {
+    /// Nil if that window can't be found, for example without the Accessibility permission.
+    private static func stuckApps(over front: NSRunningApplication, clicked: CGWindowID?) -> [NSRunningApplication]? {
         let windows = onScreenWindows()
         let own = windows.filter { $0.pid == front.processIdentifier }
         func same(_ a: CGRect, _ b: CGRect) -> Bool {
             abs(a.minX - b.minX) < 2 && abs(a.minY - b.minY) < 2 && abs(a.width - b.width) < 2 && abs(a.height - b.height) < 2
         }
         lazy var main = mainWindow(of: front)
-        lazy var sheets = (main.map(children) ?? []).filter { axAttr($0, kAXRoleAttribute) as? String == kAXSheetRole }.compactMap(axFrame)
+        lazy var sheets = (main.map(children) ?? []).filter {
+            AXUIElementSetMessagingTimeout($0, 0.3)
+            return axAttr($0, kAXRoleAttribute) as? String == kAXSheetRole
+        }.compactMap(axFrame)
         let target: CGWindowID?
         if let clicked {
             target = own.first { $0.id == clicked }?.id
@@ -91,7 +98,7 @@ enum Fixer {
         } else {
             target = nil
         }
-        guard let target else { return [] }
+        guard let target else { return nil }
         return stuckOwners(in: windows, target: target, isSheet: { w in sheets.contains { same($0, w.frame) } },
                            isOnAllDesktops: Spaces.isOnAllDesktops)
             .compactMap { NSRunningApplication(processIdentifier: $0) }
@@ -116,7 +123,9 @@ enum Fixer {
     private static func findBadSpaces(_ done: @escaping ([MissionControl.Stop]) -> Void) {
         let displays = Spaces.displays()
         func finish(_ results: [Int: Bool]) {
-            if !displays.isEmpty { badSpaces = updated(badSpaces, with: results, existing: Set(displays.flatMap(\.spaces).map(\.id))) }
+            // The only Space of a display can never be tested, so don't keep it either.
+            let existing = Set(displays.filter { $0.spaces.count > 1 }.flatMap(\.spaces).map(\.id))
+            if !displays.isEmpty { badSpaces = updated(badSpaces, with: results, existing: existing) }
             done(displays.flatMap { d in
                 d.spaces.filter { badSpaces.contains($0.id) && $0.uuid != d.currentUUID }.map { (d.uuid, $0.uuid) }
             })
@@ -173,9 +182,10 @@ enum Fixer {
         if AXUIElementSetAttributeValue(ax, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .success { app.activate() }
     }
 
-    /// macOS changes the frontmost app on its own during a release, so compare with what the user did instead.
-    /// shortcut: any click or Cmd key counts as picking another app, refine if focus is not restored often enough.
-    private static func userPickedApp(since start: Date) -> Bool { lastPick > start }
+    /// Whether the user went to another app. Looking at the frontmost app is not enough: macOS changes it during a release too.
+    private static func userLeft(_ app: NSRunningApplication, since start: Date) -> Bool {
+        lastPick.date > start && lastPick.pid != app.processIdentifier
+    }
 
     private static func hideAndShow(_ apps: [NSRunningApplication], done: @escaping () -> Void) {
         let front = NSWorkspace.shared.frontmostApplication, start = Date()
@@ -183,7 +193,7 @@ enum Fixer {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             apps.forEach { $0.unhide() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                if let front, apps.contains(front), !userPickedApp(since: start) { bringToFront(front) }
+                if let front, apps.contains(front), !userLeft(front, since: start) { bringToFront(front) }
                 done()
             }
         }
@@ -201,7 +211,7 @@ enum Fixer {
             let isHome = home.allSatisfy(MissionControl.isCurrent)
             logger.notice("Visited \(bad.count) bad Space(s): \(ok), came back: \(isHome)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                if isHome, let front, !userPickedApp(since: start) {
+                if isHome, let front, !userLeft(front, since: start) {
                     bringToFront(front)
                     if let window { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
                 }
@@ -214,15 +224,16 @@ enum Fixer {
     static func releaseNow() {
         guard !busy else { return }
         busy = true
+        watchCommandKey()
         findBadSpaces { bad in
             guard bad.isEmpty else {
                 // Mission Control can't be read or pressed without the permission.
                 guard AXIsProcessTrusted() else { busy = false; openAccessibilitySettings(); return }
                 return visit(bad) { ok in
                     // Test again to see whether the trip helped.
-                    findBadSpaces { _ in
+                    findBadSpaces { stillBad in
                         busy = false
-                        if ok, badSpaces.isEmpty { pausedUntil = .distantPast } else { NSSound.beep() }
+                        if ok, stillBad.isEmpty { pausedUntil = .distantPast } else { NSSound.beep() }
                     }
                 }
             }
@@ -232,9 +243,9 @@ enum Fixer {
             guard !apps.isEmpty else { busy = false; NSSound.beep(); return }
             logger.notice("Manual release: \(names(apps), privacy: .public)")
             hideAndShow(apps) {
-                // Wait for the windows to settle. Keep a pause if something is still stuck.
+                // Wait for the windows to settle. Keep a pause unless nothing is stuck for sure.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    if let front = NSWorkspace.shared.frontmostApplication, stuckApps(over: front, clicked: nil).isEmpty { pausedUntil = .distantPast }
+                    if let front = NSWorkspace.shared.frontmostApplication, stuckApps(over: front, clicked: nil)?.isEmpty == true { pausedUntil = .distantPast }
                     busy = false
                 }
             }
@@ -251,42 +262,68 @@ enum Fixer {
     private static var busy = false
     private static var pausedUntil = Date.distantPast
     private static var lastSpaceChange = Date.distantPast
-    private static var lastClickOutsideWindows = Date.distantPast
-    private static var lastPick = Date.distantPast
+    /// The last click on something other than a regular window, such as the desktop or a palette, and the app it belongs to.
+    private static var lastOtherClick: (date: Date, pid: pid_t?) = (.distantPast, nil)
+    /// The last click or release of the Cmd key, which ends Cmd-Tab.
+    private static var lastInput = Date.distantPast
+    /// The last app the user picked, and when.
+    private static var lastPick: (date: Date, pid: pid_t) = (.distantPast, 0)
+    private static var commandKeyMonitor: Any?
+
+    /// Key events need the Accessibility permission, which may have been granted after launch.
+    private static func watchCommandKey() {
+        guard commandKeyMonitor == nil, AXIsProcessTrusted() else { return }
+        commandKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { if isCommandRelease($0) { lastInput = time(of: $0) } }
+    }
+    static func isCommandRelease(_ event: NSEvent) -> Bool {
+        [kVK_Command, kVK_RightCommand].contains(Int(event.keyCode)) && !event.modifierFlags.contains(.command)
+    }
+
+    /// When the event happened. It can arrive much later while the main thread is busy.
+    private static func time(of event: NSEvent) -> Date { Date(timeIntervalSinceNow: event.timestamp - ProcessInfo.processInfo.systemUptime) }
+    /// Whether the user's input caused the app switch.
+    /// shortcut: a Cmd shortcut just before macOS switches apps by itself counts too, watch for Tab if that matters.
+    static func isPick(input: Date, activation: Date) -> Bool { (0..<0.5).contains(activation.timeIntervalSince(input)) }
 
     /// Watches for the two cases where the user clearly picked a window: clicking it, and switching apps.
-    /// App switches right after a Space change or a click on the desktop or a palette are ignored. There, macOS activates
-    /// an app without raising its window, which looks the same.
+    /// App switches right after a Space change are ignored, and so are those to the app whose desktop or palette was just
+    /// clicked. There, macOS activates an app without raising its window, which looks the same.
     static func startWatching() {
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in lastSpaceChange = Date() }
-        center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
+        center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            let activation = Date()
+            // The input can arrive after the switch it caused, so wait a moment.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                if isPick(input: lastInput, activation: activation) { lastPick = (lastInput, app.processIdentifier) }
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                guard Date().timeIntervalSince(lastSpaceChange) > 2, Date().timeIntervalSince(lastClickOutsideWindows) > 1.5 else { return }
+                guard Date().timeIntervalSince(lastSpaceChange) > 2,
+                      app.processIdentifier != lastOtherClick.pid || Date().timeIntervalSince(lastOtherClick.date) > 1.5 else { return }
                 check(clicked: nil)
             }
         }
-        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .flagsChanged]) { event in
-            // Cmd is for Cmd-Tab.
-            if event.type == .leftMouseDown || event.modifierFlags.contains(.command) { lastPick = Date() }
-            guard event.type == .leftMouseDown, isAutomatic else { return }
+        NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { event in
+            lastInput = time(of: event)
             // The window that takes the click. Skips windows that let clicks through.
             let hit = CGWindowID(clamping: NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0))
-            guard onScreenWindows().contains(where: { $0.id == hit }) else {
-                // A click on a Dock icon picks an app, so the switch that follows must be checked.
-                if owner(of: hit)?.bundleIdentifier != "com.apple.dock" { lastClickOutsideWindows = Date() }
+            guard let window = onScreenWindows().first(where: { $0.id == hit }) else {
+                lastOtherClick = (Date(), owner(of: hit))
                 return
             }
+            lastPick = (lastInput, window.pid)
+            guard isAutomatic else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { check(clicked: hit) }
         }
     }
 
     private static func check(clicked: CGWindowID?) {
         guard isAutomatic, !busy, Date() > pausedUntil, let front = NSWorkspace.shared.frontmostApplication,
-              !stuckApps(over: front, clicked: clicked).isEmpty, !MissionControl.isOpen else { return }
+              stuckApps(over: front, clicked: clicked)?.isEmpty == false, !MissionControl.isOpen else { return }
         busy = true
         func stillStuck() -> [NSRunningApplication] {
-            NSWorkspace.shared.frontmostApplication == front ? stuckApps(over: front, clicked: clicked) : []
+            NSWorkspace.shared.frontmostApplication == front ? stuckApps(over: front, clicked: clicked) ?? [] : []
         }
         // Retrying would only make windows flicker, so stop for 10 minutes when it can't be fixed.
         func pause() { pausedUntil = Date().addingTimeInterval(600) }
@@ -294,10 +331,10 @@ enum Fixer {
         // Look again after a moment, in case the windows were still being reordered.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             guard !stillStuck().isEmpty, !MissionControl.isOpen else { busy = false; return }
-            findBadSpaces { _ in
+            findBadSpaces { bad in
                 // Never switch Spaces on its own: text being typed would go to a window on the other Space.
-                guard badSpaces.isEmpty else {
-                    logger.notice("Found \(badSpaces.count) bad Space(s). Needs a manual release")
+                guard bad.isEmpty else {
+                    logger.notice("Found \(bad.count) bad Space(s). Needs a manual release")
                     pause(); busy = false
                     return
                 }

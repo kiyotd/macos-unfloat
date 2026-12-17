@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import XCTest
 @testable import Unfloat
 
@@ -46,6 +47,21 @@ final class StuckOwnersTests: XCTestCase {
     func testMissingWindowMeansTheSpaceWasNotTested() {
         XCTAssertNil(Fixer.isBad(probe: 7, base: 8, in: [8]))
         XCTAssertNil(Fixer.isBad(probe: 7, base: 8, in: [7]))
+    }
+    func testOnlyReleasingCmdEndsAnAppSwitch() throws {
+        func flagsChanged(_ key: Int, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                                           context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(key)))
+        }
+        XCTAssertTrue(Fixer.isCommandRelease(try flagsChanged(kVK_Command, [])))
+        XCTAssertFalse(Fixer.isCommandRelease(try flagsChanged(kVK_Command, .command)))
+        XCTAssertFalse(Fixer.isCommandRelease(try flagsChanged(kVK_Shift, [])))
+    }
+    func testOnlyASwitchRightAfterTheInputIsAPick() {
+        let input = Date()
+        XCTAssertTrue(Fixer.isPick(input: input, activation: input + 0.35))
+        XCTAssertFalse(Fixer.isPick(input: input, activation: input - 0.05))
+        XCTAssertFalse(Fixer.isPick(input: input, activation: input + 1))
     }
     func testOnlyAHealthyResultClearsABadSpace() {
         // 1 is healthy now, 2 was not tested, 3 is newly bad, and 4 no longer exists.
