@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.state = on ? .on : .off
         }
         if !AXIsProcessTrusted() {
-            add(L("アクセシビリティを許可…", "Allow Accessibility Access…"), #selector(openAccessibilitySettings))
+            add(L("アクセシビリティを許可…", "Allow Accessibility Access…"), #selector(allowAccessibility))
             menu.addItem(.separator())
         }
         add(L("手前に固定されたウインドウを解く", "Release Stuck Windows"), #selector(releaseStuckWindows))
@@ -47,9 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func releaseStuckWindows() { Fixer.releaseNow() }
     @objc private func toggleAutomatic() { Fixer.isAutomatic.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
-    @objc private func openAccessibilitySettings() {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-    }
+    @objc private func allowAccessibility() { openAccessibilitySettings() }
     @objc private func toggleLoginItem() {
         do {
             let app = SMAppService.mainApp

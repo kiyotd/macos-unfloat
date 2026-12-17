@@ -12,6 +12,18 @@ func axFrame(_ el: AXUIElement) -> CGRect? {
     guard AXValueGetValue(p as! AXValue, .cgPoint, &origin), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
     return CGRect(origin: origin, size: size)
 }
+/// The app that owns the element at a point (top-left origin). Nil without the Accessibility permission.
+func axApp(at point: CGPoint) -> NSRunningApplication? {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.3)
+    var el: AXUIElement?, pid: pid_t = 0
+    guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &el) == .success, let el,
+          AXUIElementGetPid(el, &pid) == .success else { return nil }
+    return NSRunningApplication(processIdentifier: pid)
+}
+func openAccessibilitySettings() {
+    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+}
 private func children(_ el: AXUIElement) -> [AXUIElement] { axAttr(el, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
 private func identifier(_ el: AXUIElement) -> String { axAttr(el, kAXIdentifierAttribute) as? String ?? "" }
 
@@ -66,24 +78,40 @@ enum MissionControl {
     /// Presses succeeded from about 0.15 s after the thumbnails appeared; this adds some margin.
     private static let minVisible: TimeInterval = 0.25
 
-    /// Visits the given Spaces in order. `done` receives whether every switch succeeded.
-    static func visit(_ route: [Stop], done: @escaping (Bool) -> Void) {
-        guard let stop = route.first else { done(true); return }
-        go(to: stop, attempt: 0) { ok in
-            ok ? visit(Array(route.dropFirst()), done: done) : done(false)
+    /// Visits the given Spaces in order, then goes to every Space in `home`. A failure skips the rest of the
+    /// route, but never the way home. `done` receives whether every switch succeeded.
+    static func visit(_ route: [Stop], home: [Stop], ok: Bool = true,
+                      go: @escaping (Stop, @escaping (Bool) -> Void) -> Void = { go(to: $0, attempt: 0, done: $1) },
+                      done: @escaping (Bool) -> Void) {
+        guard let stop = route.first ?? home.first else { done(ok); return }
+        go(stop) { reached in
+            let rest = reached ? Array(route.dropFirst()) : []
+            visit(rest, home: route.isEmpty ? Array(home.dropFirst()) : home, ok: ok && reached, go: go, done: done)
         }
+    }
+
+    static func isCurrent(_ stop: Stop) -> Bool {
+        Spaces.displays().contains { $0.uuid == stop.displayUUID && $0.currentUUID == stop.spaceUUID }
+    }
+
+    /// Opening the app while Mission Control is showing closes it.
+    private static func toggle() {
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Mission Control.app"),
+                                           configuration: NSWorkspace.OpenConfiguration())
     }
 
     private static func go(to stop: Stop, attempt: Int, done: @escaping (Bool) -> Void) {
         guard let display = Spaces.displays().first(where: { $0.uuid == stop.displayUUID }),
               let index = display.spaces.firstIndex(where: { $0.uuid == stop.spaceUUID }) else { done(false); return }
         if display.currentUUID == stop.spaceUUID { done(true); return }
-        guard attempt < maxAttempts else { done(false); return }
-
-        if !isOpen {
-            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Mission Control.app"),
-                                               configuration: NSWorkspace.OpenConfiguration())
+        guard attempt < maxAttempts else {
+            guard isOpen else { done(false); return }
+            toggle()     // Don't leave Mission Control covering the screen.
+            poll { !isOpen } done: { _ in done(false) }
+            return
         }
+
+        if !isOpen { toggle() }
         waitForThumbs(of: display) { thumbs in
             if let thumbs { AXUIElementPerformAction(thumbs[index].element, kAXPressAction as CFString) }
             // Wait until it has closed, then check the result instead of trusting the press.

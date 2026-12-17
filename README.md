@@ -26,7 +26,7 @@ The menu is available in English and Japanese.
 ## Requirements
 
 - macOS 14 or later. Tested only on macOS 27.2.1 (Apple silicon, two displays)
-- Accessibility permission, used to find an app's main window, raise it, and press Mission Control thumbnails
+- Accessibility permission, used to find an app's main window, raise it, recognize clicks on the Dock, and press Mission Control thumbnails
 
 Unfloat makes no network connections.
 
@@ -56,7 +56,7 @@ No API is known to report the bad state, so Unfloat tests for it with its own in
 
 - Unfloat uses private CoreGraphics calls (`CGSCopyManagedDisplaySpaces`, `CGSCopySpacesForWindows`, `CGSAddWindowsToSpaces`) and the accessibility tree of Mission Control. A macOS update can break it.
 - The bad Space state can't be produced on demand. Going to the Space and back cleared it when done by hand. Unfloat's own trip has only been tested on healthy Spaces so far.
-- If a release does not work, automatic release pauses for 10 minutes.
+- If a release does not work, automatic release pauses for 10 minutes. Turning it off and on again in the menu ends the pause.
 
 ## Troubleshooting
 

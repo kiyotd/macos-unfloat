@@ -28,4 +28,19 @@ final class StuckOwnersTests: XCTestCase {
     func testRegularWindowInBetweenMeansTheTargetWasNotRaised() {
         XCTAssertEqual(owners([(1, 10, here), (5, 30, here), (3, 20, here)], target: 3), [])
     }
+    func testSheetBehindTheStuckWindowIsSkipped() {
+        XCTAssertEqual(owners([(1, 10, here), (6, 20, here), (3, 20, here)], target: 3), [10])
+    }
+    func testAnotherWindowOfTheAppInFrontMeansTheTargetWasNotRaised() {
+        XCTAssertEqual(owners([(6, 20, here), (1, 10, here), (3, 20, here)], target: 3), [])
+    }
+
+    func testProbeInFrontOfItsBaseMeansABadSpace() {
+        XCTAssertEqual(Fixer.isBad(probe: 7, base: 8, in: [9, 7, 8]), true)
+        XCTAssertEqual(Fixer.isBad(probe: 7, base: 8, in: [8, 9, 7]), false)
+    }
+    func testMissingWindowMeansTheSpaceWasNotTested() {
+        XCTAssertNil(Fixer.isBad(probe: 7, base: 8, in: [8]))
+        XCTAssertNil(Fixer.isBad(probe: 7, base: 8, in: [7]))
+    }
 }
